@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Nettleser-probe</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="probe">
+  <h1>Nettleser-probe</h1>
+  <p class="hint">Tester om denne nettleseren kan vise strømmen: WebGL, WebSocket, lydavspilling og bildefrekvens, og måler faktisk avvik mellom lyd og bilde. Testen starter den innebygde synk-kilden og tar ca. <span id="secs">25</span> sekunder. Resultatet lagres på serveren.</p>
+  <div class="bar"><button class="btn" id="run">Start test</button> <a href="/">Tilbake til spilleren</a></div>
+  <table aria-label="Resultater"><tbody id="rows"></tbody></table>
+  <div class="screen"><div class="canvas-mount" id="mount"></div></div>
+  <div id="debug"></div>
+  <h2 style="font-size:1rem;margin:16px 0 6px">Rapport (JSON)</h2>
+  <pre id="json">Ikke kjørt ennå.</pre>
+</main>
+<audio id="audio" playsinline></audio>
+<script src="/vendor/jsmpeg.min.js"></script>
+<script src="/stream-client.js"></script>
+<script src="/probe.js"></script>
+</body>
+</html>

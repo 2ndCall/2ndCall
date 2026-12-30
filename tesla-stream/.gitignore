@@ -1,0 +1,6 @@
+.env
+media/*
+!media/.gitkeep
+config/sources.json
+node_modules/
+tests/out/

@@ -1,0 +1,10 @@
+{
+  "name": "tesla-stream",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Selvhostet strømmespiller: MPEG1-TS over WebSocket til canvas (JSMpeg) + MP3 over HTTP",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=20" },
+  "dependencies": { "ws": "^8.18.0" }
+}

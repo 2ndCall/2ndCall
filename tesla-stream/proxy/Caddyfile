@@ -1,0 +1,28 @@
+# Reverse proxy for tesla-stream.
+# Caddy henter og fornyer TLS-sertifikat automatisk (Let's Encrypt) for {$DOMAIN},
+# og videresender både HTTPS og WSS (WebSocket-oppgradering håndteres automatisk).
+{
+	# Kun HTTP/1.1 + HTTP/2. WebSocket går da som klassisk "101 Switching Protocols".
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$DOMAIN} {
+	# Settes fra TLS_MODE i .env: tom = Let's Encrypt (standard), "tls internal" = selvsignert
+	# (lokal test), "tls <e-post>" = Let's Encrypt med kontaktadresse.
+	{$TLS_LINE}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+
+	reverse_proxy stream:8080 {
+		# Ikke buffer: lydstrømmen (MP3 over HTTP) og video-WS må sendes fortløpende.
+		flush_interval -1
+	}
+}

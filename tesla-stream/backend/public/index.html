@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0b0e13">
+<title>Strømmespiller</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="app" id="app">
+  <section class="stage" aria-label="Avspilling">
+    <div class="screen" id="screen">
+      <div class="canvas-mount" id="mount"></div>
+      <div class="overlay" id="overlay">Velg en kilde for å starte</div>
+    </div>
+    <div class="bar">
+      <button class="btn danger" id="stop" disabled>Stopp</button>
+      <button class="btn" id="mute" aria-pressed="false">Lyd på</button>
+      <label class="vol"><span class="sr">Volum</span><input id="volume" type="range" min="0" max="1" step="0.05" value="1"></label>
+      <button class="btn" id="big" aria-pressed="false">Stor visning</button>
+      <span class="pill" id="pill" data-state="idle">Kobler til</span>
+    </div>
+    <dl class="stats" id="stats" aria-live="off">
+      <div><dt>Bilder/s</dt><dd id="s-fps">–</dd></div>
+      <div><dt>Forsinkelse bilde</dt><dd id="s-lat">–</dd></div>
+      <div><dt>Avvik lyd/bilde</dt><dd id="s-av">–</dd></div>
+      <div><dt>Bitrate</dt><dd id="s-kbps">–</dd></div>
+      <div><dt>Lyd</dt><dd id="s-audio">–</dd></div>
+    </dl>
+  </section>
+  <aside class="side" aria-label="Kilder">
+    <h1>Kilder</h1>
+    <p class="hint">Egne filer i <code>media/</code> og åpne strømmer fra <code>config/sources.json</code>. DRM-beskyttede tjenester støttes ikke.</p>
+    <ul class="sources" id="sources"><li class="empty">Laster …</li></ul>
+    <p class="msg" id="msg" role="status"></p>
+    <p class="foot"><button class="link" id="reload">Oppdater liste</button> · <a href="/probe">Nettleser-probe</a></p>
+  </aside>
+</main>
+<audio id="audio" playsinline></audio>
+<script src="/vendor/jsmpeg.min.js"></script>
+<script src="/stream-client.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

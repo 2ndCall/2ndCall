@@ -1,0 +1,72 @@
+name: tesla-stream
+
+services:
+  stream:
+    build:
+      context: ./backend
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-bookworm-slim}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-ubuntu:24.04}
+    image: tesla-stream:local
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      MEDIA_DIR: /media
+      CONFIG_DIR: /config
+      TESTMEDIA_DIR: /tmp/testmedia
+      ACCESS_TOKEN: ${ACCESS_TOKEN:-}
+      VIDEO_WIDTH: ${VIDEO_WIDTH:-960}
+      VIDEO_FPS: ${VIDEO_FPS:-24}
+      VIDEO_BITRATE: ${VIDEO_BITRATE:-1500k}
+      AUDIO_BITRATE: ${AUDIO_BITRATE:-64k}
+      IDLE_TIMEOUT_S: ${IDLE_TIMEOUT_S:-60}
+      MAX_CLIENTS: ${MAX_CLIENTS:-4}
+      GENERATE_TEST_MEDIA: ${GENERATE_TEST_MEDIA:-true}
+      DEBUG_TEST_MEDIA: ${DEBUG_TEST_MEDIA:-false}
+      TZ: ${TZ:-Europe/Oslo}
+    volumes:
+      - ./media:/media:ro        # egne mediefiler (kun lesetilgang)
+      - ./config:/config:ro      # valgfri sources.json med åpne strømmer
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"   # kun lokalt; internett går via reverse proxy
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "node", "healthcheck.js"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["proxy"]
+    restart: unless-stopped
+    depends_on:
+      stream:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:?Sett DOMAIN i .env}
+      TLS_LINE: ${TLS_MODE:+tls ${TLS_MODE}}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  caddy_data:
+  caddy_config:
