@@ -5,6 +5,7 @@
 // Fordi begge kommer fra samme prosess deler de tidslinje, og klienten kan synkronisere dem.
 const { spawn, execFile } = require('child_process');
 const { EventEmitter } = require('events');
+const { checkUrl, CONFIG_SCHEMES } = require('./urlguard');
 
 const TS_PACKET = 188;
 const MP3_FRAME_SECONDS = 1152 / 48000; // 24 ms per MP3-ramme ved 48 kHz
@@ -17,12 +18,31 @@ const KILL_GRACE_MS = 3000;
 const MAX_RESTARTS = 3;
 const RESTART_WINDOW_MS = 60000;
 
-function probe(input, isUrl) {
+// Protokoller ffmpeg får bruke for en URL-kilde. «file» er aldri med: en spilleliste på nett kan
+// ikke peke ffmpeg mot lokale filer. Kilder som går gjennom URL-vakten får kun http/https.
+const PROTOCOLS_GUARDED = 'http,https,tcp,tls,crypto,httpproxy';
+const PROTOCOLS_URL = 'http,https,tcp,tls,crypto,rtsp,rtp,udp,rtmp';
+const protocolsFor = (source) => (source.guarded ? PROTOCOLS_GUARDED : PROTOCOLS_URL);
+
+/**
+ * Miljøet ffmpeg/ffprobe får. Bare det nødvendigste (ingen ACCESS_TOKEN e.l.), og for kilder som
+ * skal gjennom URL-vakten settes http_proxy slik at ALL http/https-trafikk går via den.
+ */
+function childEnv(source, cfg) {
+  const env = { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', TZ: process.env.TZ || 'UTC', HOME: '/tmp', LANG: 'C.UTF-8' };
+  if (source.kind === 'url' && source.guarded) {
+    if (!cfg.egressProxyUrl) throw new Error('URL-vakten kjører ikke – nettkilder er sperret');
+    env.http_proxy = cfg.egressProxyUrl; // ffmpeg bruker denne både for http og (som CONNECT-tunnel) for https
+  }
+  return env;
+}
+
+function probe(source, cfg) {
   return new Promise((resolve, reject) => {
     const args = ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height:format=duration', '-of', 'json'];
-    if (isUrl) args.push('-protocol_whitelist', 'http,https,tcp,tls,crypto,rtsp,rtp,udp,rtmp', '-rw_timeout', '15000000');
-    args.push(input);
-    execFile('ffprobe', args, { timeout: 25000 }, (err, stdout, stderr) => {
+    if (source.kind === 'url') args.push('-protocol_whitelist', protocolsFor(source), '-rw_timeout', '15000000');
+    args.push(source.input);
+    execFile('ffprobe', args, { timeout: 25000, env: childEnv(source, cfg) }, (err, stdout, stderr) => {
       if (err) return reject(new Error('ffprobe: ' + ((stderr || err.message).trim().split('\n').pop() || 'ukjent feil')));
       try {
         const j = JSON.parse(stdout);
@@ -142,8 +162,7 @@ class Streamer extends EventEmitter {
     const isUrl = source.kind === 'url';
     const args = ['-hide_banner', '-loglevel', 'warning', '-nostdin', '-nostats'];
     if (isUrl) {
-      // Ingen "file"-protokoll: en spilleliste på nett kan ikke peke ffmpeg mot lokale filer.
-      args.push('-protocol_whitelist', 'http,https,tcp,tls,crypto,rtsp,rtp,udp,rtmp', '-rw_timeout', '15000000');
+      args.push('-protocol_whitelist', protocolsFor(source), '-rw_timeout', '15000000');
       if (/^https?:/i.test(source.input)) args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
     } else if (this.loop) {
       args.push('-stream_loop', '-1');
@@ -187,10 +206,17 @@ class Streamer extends EventEmitter {
     this._setState('starting');
     this.emit('run', this.snapshot());
 
+    const egress = this.cfg.egress;
+    const deniedBefore = egress ? egress.stats.denied : 0;
     try {
-      this.info = await probe(source.input, source.kind === 'url');
+      // Nettkilder sjekkes på nytt ved HVER start (adressen bak et navn kan ha endret seg siden den ble lagt til).
+      if (source.kind === 'url' && !source.allowPrivate) await checkUrl(source.input, { schemes: CONFIG_SCHEMES, allowCredentials: true });
+      this.info = await probe(source, this.cfg);
       if (!this.info.hasVideo) throw new Error('Kilden har ingen videostrøm');
     } catch (e) {
+      if (egress && egress.stats.denied > deniedBefore && egress.stats.lastDenied) {
+        e.message = `kilden prøvde å nå ${egress.stats.lastDenied.target}, som ble avvist: ${egress.stats.lastDenied.reason}`;
+      }
       this.error = e.message;
       this.log(`[ffmpeg] kan ikke starte «${source.title}»: ${e.message}`);
       this._setState('error');
@@ -199,7 +225,7 @@ class Streamer extends EventEmitter {
 
     const args = this._buildArgs();
     const run = this.run;
-    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
+    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], env: childEnv(source, this.cfg) });
     this.proc = proc;
     this.totals.spawned += 1;
     this.stats.startedAt = Date.now();

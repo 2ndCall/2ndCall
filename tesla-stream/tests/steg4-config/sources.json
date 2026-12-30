@@ -1,0 +1,5 @@
+[
+  { "id": "lan-tillatt", "title": "Test: eget utstyr på internt nett (allowPrivate)", "url": "http://kilde-intern:8000/klipp.mp4", "allowPrivate": true },
+  { "id": "lan-ikke-tillatt", "title": "Test: intern adresse UTEN allowPrivate", "url": "http://kilde-intern:8000/klipp.mp4" },
+  { "id": "ugyldig-protokoll", "title": "Test: file-protokoll skal hoppes over", "url": "file:///etc/passwd" }
+]

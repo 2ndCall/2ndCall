@@ -32,9 +32,18 @@
   </section>
   <aside class="side" aria-label="Kilder">
     <h1>Kilder</h1>
-    <p class="hint">Egne filer i <code>media/</code> og åpne strømmer fra <code>config/sources.json</code>. DRM-beskyttede tjenester støttes ikke.</p>
+    <p class="hint">Egne filer og åpne strømmer. DRM-beskyttede tjenester støttes ikke.</p>
     <ul class="sources" id="sources"><li class="empty">Laster …</li></ul>
     <p class="msg" id="msg" role="status"></p>
+    <form class="add" id="add" hidden autocomplete="off">
+      <h2>Legg til åpen strøm</h2>
+      <label for="add-url">Adresse (http eller https)</label>
+      <input id="add-url" type="url" inputmode="url" placeholder="https://…" maxlength="2048" required>
+      <label for="add-title">Navn (valgfritt)</label>
+      <input id="add-title" type="text" maxlength="80">
+      <label class="check"><input id="add-live" type="checkbox"> Direktesending</label>
+      <button class="btn" type="submit" id="add-go">Legg til</button>
+    </form>
     <p class="foot"><button class="link" id="reload">Oppdater liste</button> · <a href="/probe">Nettleser-probe</a></p>
   </aside>
 </main>

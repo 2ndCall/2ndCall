@@ -20,6 +20,8 @@ COPY --from=nodebin /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+# /data: adresser lagt til fra spillersiden. Eies av tjenestebrukeren slik at volumet blir skrivbart.
+RUN mkdir -p /data && chown 10001:10001 /data
 ENV NODE_ENV=production PORT=8080
 USER 10001:10001
 EXPOSE 8080

@@ -1,0 +1,20 @@
+[
+  {
+    "id": "eksempel-http",
+    "title": "Eksempel: åpen videofil på nett",
+    "url": "https://eksempel.no/video/film.mp4"
+  },
+  {
+    "id": "eksempel-direkte",
+    "title": "Eksempel: åpen direktestrøm (HLS)",
+    "url": "https://eksempel.no/direkte/strom.m3u8",
+    "live": true
+  },
+  {
+    "id": "eksempel-kamera",
+    "title": "Eksempel: eget kamera på lokalnettet",
+    "url": "rtsp://192.168.1.20:554/stream1",
+    "live": true,
+    "allowPrivate": true
+  }
+]

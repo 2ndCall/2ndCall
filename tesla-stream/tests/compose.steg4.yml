@@ -1,0 +1,43 @@
+# Testoppsett for steg 4 (brukes KUN av tests/steg4-kilder.js, aldri i drift):
+#   docker compose -f docker-compose.yml -f tests/compose.steg4.yml up -d
+#
+# «lab»-nettet bruker et offentlig adresseområde (11.22.33.0/24) som bare finnes inne i dette
+# testnettet. Dermed kan URL-vakten prøves mot en «ekte» offentlig adresse uten internett og uten
+# testunntak i selve koden. «kilde-intern» står på det vanlige, interne Docker-nettet og skal aldri nås.
+services:
+  stream:
+    environment:
+      CONFIG_DIR: /config-test
+      ALLOW_URL_INPUT: "true"
+    volumes:
+      - ./tests/steg4-config:/config-test:ro
+    networks: [default, lab]
+
+  kilde-offentlig:
+    image: tesla-stream:local
+    entrypoint: ["node", "/hjelper/hjelper-kildeserver.js"]
+    environment: { ROLLE: offentlig, PORT: "8000" }
+    volumes: ["./tests/hjelper-kildeserver.js:/hjelper/hjelper-kildeserver.js:ro"]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    ports: ["127.0.0.1:18000:8000"]
+    networks:
+      lab: { ipv4_address: 11.22.33.10 }
+    healthcheck: { test: ["CMD", "test", "-f", "/tmp/klar"], interval: 2s, retries: 30 }
+
+  kilde-intern:
+    image: tesla-stream:local
+    entrypoint: ["node", "/hjelper/hjelper-kildeserver.js"]
+    environment: { ROLLE: intern, PORT: "8000" }
+    volumes: ["./tests/hjelper-kildeserver.js:/hjelper/hjelper-kildeserver.js:ro"]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    ports: ["127.0.0.1:18001:8000"]
+    networks: [default]
+    healthcheck: { test: ["CMD", "test", "-f", "/tmp/klar"], interval: 2s, retries: 30 }
+
+networks:
+  lab:
+    ipam:
+      config:
+        - subnet: 11.22.33.0/24

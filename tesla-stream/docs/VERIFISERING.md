@@ -295,3 +295,136 @@ baseLatency 10 ms + outputLatency 32 ms) og fra canvas til lys på skjermen. I b
 - Midlertidig bryter for «gammel tidsoppførsel» (server + klient + `?eldre=1`) er fjernet.
 - Diagnoseklippet `test-1bilde` lages og vises bare med `DEBUG_TEST_MEDIA=true` (standard `false`).
 - Rålogging vises bare med `/probe?debug=1`.
+
+---
+
+## Steg 4 – Kildevelger (lokale filer og åpne strømmer)
+
+Synk-motoren og lydklokken fra steg 3 er **ikke endret** (`backend/public/stream-client.js` er uendret, og
+ffmpeg-argumentene for bilde- og lydutgangen er de samme).
+
+**Kilder:**
+
+| Type | Hvor kommer den fra | Regler |
+|---|---|---|
+| Innebygd test / lokal fil | `media/` på serveren | Velges med ID. Klienten kan aldri oppgi en sti |
+| Åpen strøm, fast liste | `config/sources.json` (administrator) | http, https, rtsp, rtmp. Interne adresser bare med `"allowPrivate": true` |
+| Åpen strøm fra spillersiden | Skjemaet «Legg til åpen strøm» | Kun http/https til offentlige adresser. Påslått når `ACCESS_TOKEN` er satt (`ALLOW_URL_INPUT=auto`) |
+
+**Slik valideres en adresse (`backend/urlguard.js`):**
+
+1. *Form:* maks 2048 tegn, ingen mellomrom/kontrolltegn, kun tillatte protokoller, ikke brukernavn/passord.
+   Det er den normaliserte adressen som lagres og gis til ffmpeg – aldri teksten slik den ble skrevet.
+2. *Navneoppslag:* avvises hvis **noen** av adressene bak navnet er interne eller reserverte (127.0.0.0/8, 10/8,
+   172.16/12, 192.168/16, 169.254/16 inkl. skyens metadatatjeneste, CGNAT, IPv6 lokal/link-local, IPv4 pakket i IPv6 osv.).
+   Sjekkes når adressen legges til **og på nytt ved hver start**.
+3. *Hver forbindelse:* ffmpeg og ffprobe får `http_proxy` satt til en lokal proxy i samme prosess («URL-vakten»).
+   Den slår opp navnet selv, avviser interne adresser og kobler til nøyaktig den adressen den godkjente. Dermed
+   stoppes også omdirigeringer, segmenter i spillelister og DNS-ombinding – ikke bare den første adressen.
+4. *ffmpeg:* `-protocol_whitelist http,https,tcp,tls,crypto,httpproxy` (ingen `file`), og et minimalt miljø uten
+   `ACCESS_TOKEN`.
+
+### Kommandoer
+
+```bash
+node --test tests/urlvakt.test.js                         # enhetstester for URL-vakten
+
+# Testoppsett: en «offentlig» kilde og en intern «kanarifugl» som aldri skal få besøk
+docker compose -f docker-compose.yml -f tests/compose.steg4.yml up -d --build --wait
+node tests/steg4-kilder.js http://127.0.0.1:8080          # bytte, ren stopp, validering, URL-vakt
+IGNORE_TLS=1 node tests/steg4-nettleser.js https://localhost   # samme i ekte Chromium, ved å trykke i siden
+docker compose up -d --remove-orphans                     # tilbake til vanlig drift
+```
+
+### Forventet
+
+- Etter hvert bytte: gammel ffmpeg-pid finnes ikke, nøyaktig én ffmpeg kjører, ingen zombier, ingen `SIGKILL` i loggen.
+- Utrygge adresser gir HTTP 400 med forklaring og havner ikke i listen.
+- En åpen http-kilde spilles, og trafikken er talt i URL-vakten.
+- Den interne kanarifuglen får 0 treff, selv når en «åpen» kilde omdirigerer dit.
+
+### Faktisk – BYGG
+
+```text
+$ node --test tests/urlvakt.test.js
+# tests 8   # pass 8   # fail 0
+
+$ node tests/steg4-kilder.js          (utdrag – 86 sjekker, alle OK)
+── A. Bytte mellom to kilder – stoppes gammel ffmpeg rent? ──
+  [OK]   start kilde 1 (test-synk) – run=1 pid=105 640x360
+  [OK]   nøyaktig én ffmpeg kjører – [{"pid":105,"state":"S","comm":"ffmpeg"}]
+  [OK]   bytte til kilde 2 (test-bjelker) – run=2 pid=143 480x270, svar etter 91 ms
+  [OK]   gammel ffmpeg (pid 105) finnes ikke lenger
+  [OK]   fortsatt nøyaktig én ffmpeg – [{"pid":143,"state":"S","comm":"ffmpeg"}]
+  [OK]   ingen zombie-prosesser
+  [OK]   kilde 2 leverer bilde på ny forbindelse – 101, 72 binære meldinger, første etter 74 ms
+  [OK]   gammel klient fikk ingen bilder fra den nye kilden (ingen blanding) – 0 binære meldinger etter byttet
+  [OK]   loggen bekrefter ren stopp med SIGTERM – [ffmpeg] pid 105 avsluttet rent etter stopp (kode 255, levde 3.2 s)
+  [OK]   12 raske bytter: nøyaktig én ffmpeg til slutt
+  [OK]   12 raske bytter: siste valg vant – test-bjelker, state=playing
+  [OK]   12 raske bytter: hver startet ffmpeg ble også stoppet – startet +12, stoppet +12, krasjet 0
+  [OK]   ingen ffmpeg måtte tvangsavsluttes (SIGKILL) – 13 rene stopp i loggen
+  [OK]   start med ugyldig id "../../etc/passwd" avvises – HTTP 404          (+ 5 varianter)
+── B. Utrygge adresser avvises når de legges til ──   (24 adresser, alle HTTP 400)
+  file:///etc/passwd · concat:… · rtsp:// · ftp:// · data:                 -> protokollen er ikke tillatt
+  127.0.0.1 · localhost · [::1] · 2130706433 · 0x7f.1 · [::ffff:7f00:1]    -> intern eller reservert adresse
+  169.254.169.254 · 10.0.0.1 · 192.168.1.1 · kilde-intern · stream · caddy -> intern eller reservert adresse
+  bruker:hemmelig@… · «… -f mp4 /tmp/x» · «-i /etc/passwd» · tom           -> avvist på form
+  [OK]   ingen av dem havnet i kildelisten
+  [OK]   svarene røper ikke interne IP-adresser
+  [OK]   forespørsel fra fremmed nettsted avvises – HTTP 403
+── C. Åpen http-kilde spilles – gjennom URL-vakten ──
+  [OK]   bytte fra lokal fil til URL-kilde – run=16 pid=372 h264 320x180
+  [OK]   gammel ffmpeg borte etter bytte til URL-kilde
+  [OK]   trafikken gikk gjennom URL-vakten – godkjente forbindelser 0 -> 2
+  [OK]   ffmpeg kjører med proxy satt og uten «file» i protokoll-listen
+  [OK]   bytte URL -> URL (HLS-spilleliste) – run=17 pid=445
+  [OK]   HLS-kilden leverer bilde (segmenter hentet via vakten) – 6 segmenter hentet
+── D. En «åpen» kilde kan ikke sende ffmpeg innover i serverens nett ──
+  [OK]   kontroll: den interne adressen ER nåbar fra containeren uten vakten – HTTP 200, 1 treff
+  [OK]   omdirigering til intern tjeneste: ingen avspilling – vakten avviste 1
+  [OK]   omdirigering til skyens metadatatjeneste: ingen avspilling – vakten avviste 1
+  [OK]   omdirigering til egen backend (127.0.0.1): ingen avspilling – vakten avviste 1
+  [OK]   omdirigering til lokal fil: ingen avspilling
+  [OK]   HLS-spilleliste med segment på intern adresse: ingen avspilling – vakten avviste 1
+  [OK]   HLS-spilleliste med lokal fil som segment: ingen avspilling
+  [OK]   den interne adressen fikk INGEN besøk – 0 treff hos kilde-intern
+── E/F. sources.json og fjerning ──
+  [OK]   intern adresse uten "allowPrivate" starter ikke
+  [OK]   intern adresse MED "allowPrivate": true spilles (administrators eget valg)
+  [OK]   fjerne kilden som spilles stopper avspillingen – state=idle
+Alle sjekker OK (86 OK, 0 feil)
+
+$ IGNORE_TLS=1 node tests/steg4-nettleser.js https://localhost       (Chromium 159)
+  [OK]   kilde 1 spiller etter trykk – 640×360, 24.0 bilder/s, lyd spiller
+  [OK]   kilde 1: lyd og bilde i synk – klientens anslag -2.2 / -2.2 / -2.1 / -2 ms
+  [OK]   bytte til kilde 2 ved trykk: nytt bilde i ny oppløsning – 480×270, 24.0 bilder/s, run 27 -> 28
+  [OK]   bare ett lerret (det gamle er fjernet) – 1 canvas
+  [OK]   kilde 2: lyd og bilde i synk etter byttet – klientens anslag 3.1 / 3.9 / 3.3 / 3.3 ms
+  [OK]   på serveren: gammel ffmpeg borte, én ny kjører – pid 704 -> 751
+  [OK]   tilbake til kilde 1: i synk igjen – anslag 3.5 / 3 / 3 / 3.2 ms
+  [OK]   utrygg adresse avvises med forklaring i siden
+  [OK]   bytte til URL-kilden: spiller i synk – 320×180, 24.0 bilder/s, anslag 2.4 / 2.7 / 3.4 / 2.6 ms
+  [OK]   «Fjern» mens kilden spiller: stopper og fjerner den – 0 ffmpeg
+  [OK]   «Stopp»: avspilling stoppet, ingen ffmpeg
+  [OK]   ingen JavaScript-feil underveis
+Alle sjekker OK
+
+Hvem får legge til adresser (egen kontroll med ulike innstillinger):
+  ALLOW_URL_INPUT=auto, uten ACCESS_TOKEN          -> HTTP 403 (ikke åpnet)
+  ALLOW_URL_INPUT=auto, med ACCESS_TOKEN, uten kode -> HTTP 401
+  ALLOW_URL_INPUT=auto, med ACCESS_TOKEN, riktig kode -> slipper til valideringen
+  ALLOW_URL_INPUT=false, riktig kode               -> HTTP 403
+```
+
+**Forbehold:**
+
+- Byggemiljøet har ikke fri internettilgang. Den «åpne» kilden i testen er en egen container på et testnett med
+  offentlig adresseområde (11.22.33.0/24), slik at URL-vakten prøves uten unntak i koden. En kilde på det virkelige
+  internett er ikke prøvd.
+- rtsp/rtmp kan ikke gå gjennom URL-vakten. Slike kilder kan bare legges inn av administrator i `sources.json`, og
+  sjekkes med navneoppslag ved hver start.
+- URL-vakten virker på applikasjonsnivå. Den erstatter ikke nettverksregler hvis serveren har følsomme tjenester på
+  eget nett.
+
+### Faktisk – ORACLE: ikke kjørt

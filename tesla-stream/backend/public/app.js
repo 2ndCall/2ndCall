@@ -45,12 +45,13 @@
   }
 
   function markCurrent() {
-    var buttons = $('sources').querySelectorAll('.src');
+    var buttons = $('sources').querySelectorAll('button');
     for (var i = 0; i < buttons.length; i++) {
       var active = buttons[i].getAttribute('data-id') === current.id && (current.state === 'playing' || current.state === 'starting');
       if (active) buttons[i].setAttribute('aria-current', 'true'); else buttons[i].removeAttribute('aria-current');
       buttons[i].disabled = busy;
     }
+    $('add-go').disabled = busy;
   }
 
   var KIND = { test: 'Innebygd test', file: 'Lokal fil', url: 'Åpen strøm' };
@@ -68,10 +69,18 @@
       var b = document.createElement('button');
       b.className = 'src'; b.type = 'button'; b.setAttribute('data-id', s.id);
       var name = document.createElement('span'); name.textContent = s.title;
-      var kind = document.createElement('small'); kind.textContent = KIND[s.kind] || s.kind;
+      var kind = document.createElement('small'); kind.textContent = (KIND[s.kind] || s.kind) + (s.host ? ' · ' + s.host : '');
       b.appendChild(name); b.appendChild(kind);
       b.addEventListener('click', function () { start(s.id); });
-      li.appendChild(b); ul.appendChild(li);
+      li.appendChild(b);
+      if (s.removable) {
+        var x = document.createElement('button');
+        x.className = 'rm'; x.type = 'button'; x.textContent = 'Fjern';
+        x.setAttribute('aria-label', 'Fjern ' + s.title);
+        x.addEventListener('click', function () { remove(s); });
+        li.className = 'has-rm'; li.appendChild(x);
+      }
+      ul.appendChild(li);
     });
     markCurrent();
   }
@@ -84,6 +93,7 @@
       if (r.status === 401) { location.reload(); return; }
       if (!r.ok) { say('Kunne ikke hente kildelisten (' + r.status + ').'); return; }
       drawSources(r.data.sources); say('');
+      $('add').hidden = !r.data.urlInput;
     }).catch(function () { say('Får ikke kontakt med serveren. Prøver igjen ved neste oppdatering.'); });
   }
 
@@ -95,6 +105,26 @@
       if (!r.ok) say(r.data && r.data.error ? 'Kunne ikke starte: ' + r.data.error : 'Kunne ikke starte kilden (' + r.status + ').');
     }).catch(function () { say('Får ikke kontakt med serveren.'); }).then(function () { setBusy(false); });
   }
+
+  function remove(s) {
+    if (busy || !window.confirm('Fjerne «' + s.title + '» fra listen?')) return;
+    setBusy(true);
+    api('POST', '/api/sources/remove', { id: s.id }).then(function (r) {
+      if (!r.ok) say(r.data && r.data.error ? 'Kunne ikke fjerne: ' + r.data.error : 'Kunne ikke fjerne kilden (' + r.status + ').');
+      return loadSources();
+    }).catch(function () { say('Får ikke kontakt med serveren.'); }).then(function () { setBusy(false); });
+  }
+
+  $('add').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (busy) return;
+    setBusy(true); say('Sjekker adressen …');
+    api('POST', '/api/sources/add', { url: $('add-url').value, title: $('add-title').value, live: $('add-live').checked }).then(function (r) {
+      if (!r.ok) { say(r.data && r.data.error ? 'Adressen ble ikke lagt til: ' + r.data.error : 'Adressen ble ikke lagt til (' + r.status + ').'); return; }
+      $('add-url').value = ''; $('add-title').value = ''; $('add-live').checked = false;
+      return loadSources().then(function () { say('Lagt til «' + r.data.source.title + '». Trykk på den i listen for å spille.'); });
+    }).catch(function () { say('Får ikke kontakt med serveren.'); }).then(function () { setBusy(false); });
+  });
 
   $('stop').addEventListener('click', function () {
     if (busy) return;

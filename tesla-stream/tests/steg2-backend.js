@@ -3,7 +3,8 @@
 // Steg 2: bekreft at backend sender binære MPEG-TS-frames over WebSocket og MP3 på eget endepunkt.
 // Bruk:  node tests/steg2-backend.js [http://127.0.0.1:8080] [sekunder]
 const path = require('path');
-const WebSocket = require(path.join(__dirname, '..', 'backend', 'node_modules', 'ws'));
+let WebSocket;
+try { WebSocket = require(path.join(__dirname, '..', 'backend', 'node_modules', 'ws')); } catch { WebSocket = require('/app/node_modules/ws'); } // i containeren ligger modulen i /app
 const BASE = (process.argv[2] || process.env.BASE || 'http://127.0.0.1:8080').replace(/\/$/, '');
 const SECONDS = Number(process.argv[3] || 15);
 const TOKEN = process.env.ACCESS_TOKEN || '';

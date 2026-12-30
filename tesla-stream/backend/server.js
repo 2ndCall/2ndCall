@@ -4,6 +4,7 @@
 //   GET  /audio.mp3   separat lydstrøm (MP3, lav bitrate)
 //   GET  /health      helsesjekk
 //   GET  /api/sources | /api/status      POST /api/start | /api/stop | /api/probe-report
+//   POST /api/sources/add {url,title} | /api/sources/remove {id}   (åpne http/https-adresser, se urlguard.js)
 //   GET  / og /probe  frontend
 const http = require('http');
 const fs = require('fs');
@@ -11,7 +12,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { Streamer, MP3_FRAME_SECONDS, MP3_ENCODER_DELAY_SECONDS, MP3_DECODER_DELAY_SECONDS } = require('./streamer');
-const { listSources } = require('./sources');
+const { listSources, addUserSource, removeUserSource } = require('./sources');
+const { createEgressProxy } = require('./urlguard');
 const testmedia = require('./testmedia');
 
 // ── Konfigurasjon ─────────────────────────────────────────────────────────
@@ -32,6 +34,7 @@ const cfg = {
   mediaDir: process.env.MEDIA_DIR || path.join(__dirname, '..', 'media'),
   configDir: process.env.CONFIG_DIR || path.join(__dirname, '..', 'config'),
   testMediaDir: process.env.TESTMEDIA_DIR || '/tmp/testmedia',
+  dataDir: process.env.DATA_DIR || path.join(__dirname, '..', 'data'),
   accessToken: (process.env.ACCESS_TOKEN || '').trim(),
   videoWidth: intEnv('VIDEO_WIDTH', 960, 160, 1920),
   videoFps: nearest(MPEG1_FPS, intEnv('VIDEO_FPS', 24, 1, 60)),
@@ -42,6 +45,10 @@ const cfg = {
   generateTestMedia: (process.env.GENERATE_TEST_MEDIA || 'true').toLowerCase() !== 'false',
   debugTestMedia: (process.env.DEBUG_TEST_MEDIA || 'false').toLowerCase() === 'true', // ekstra diagnoseklipp (1 bilde/1 pip)
 };
+// Kan adresser legges til fra spillersiden? «auto» = bare når siden er beskyttet med ACCESS_TOKEN,
+// slik at ikke hvem som helst på internett kan få serveren til å hente og omkode strømmer.
+const urlInputMode = (process.env.ALLOW_URL_INPUT || 'auto').trim().toLowerCase();
+cfg.allowUrlInput = urlInputMode === 'true' || (urlInputMode !== 'false' && !!cfg.accessToken);
 const WS_MAX_BUFFERED = 2 * 1024 * 1024;   // treg videoklient: hopp over data til køen er tømt
 const AUDIO_MAX_BUFFERED = 256 * 1024;     // treg lydklient: koble fra
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -60,8 +67,13 @@ let lastProbeReport = null;
 let shuttingDown = false;
 
 function sources() {
-  return listSources({ mediaDir: cfg.mediaDir, configDir: cfg.configDir, testMedia: cfg.generateTestMedia ? testDefs : [], log });
+  return listSources({ mediaDir: cfg.mediaDir, configDir: cfg.configDir, dataDir: cfg.dataDir, testMedia: cfg.generateTestMedia ? testDefs : [], log });
 }
+// Det klienten får vite om en kilde. Selve adressen/stien sendes aldri ut (den kan inneholde innlogging).
+function publicSource({ id, title, kind, loop, host, removable }) {
+  return { id, title, kind, loop, host: host || undefined, removable: removable || undefined };
+}
+const addTimes = []; // enkel brems: maks 30 forsøk på å legge til adresser per minutt
 function publicStatus() {
   return { ...streamer.snapshot(), clients: { video: videoClients.size, audio: audioClients.size }, serverTime: Date.now() };
 }
@@ -142,6 +154,7 @@ async function handle(req, res) {
       stats: snap.stats,
       clients: { video: videoClients.size, audio: audioClients.size },
       testMedia: testMediaState,
+      urlGuard: cfg.egress ? { allowed: cfg.egress.stats.allowed, denied: cfg.egress.stats.denied } : null,
       memory: { rssMB: +(mem.rss / 1048576).toFixed(1), heapUsedMB: +(mem.heapUsed / 1048576).toFixed(1), externalMB: +(mem.external / 1048576).toFixed(1) },
     });
   }
@@ -167,7 +180,7 @@ async function handle(req, res) {
   if (req.method === 'GET' || req.method === 'HEAD') {
     if (STATIC.has(p)) return sendFile(res, path.join(PUBLIC_DIR, STATIC.get(p)), p.startsWith('/vendor/') ? 'public, max-age=86400' : 'no-cache');
     if (p === '/probe/pip.mp3') return sendFile(res, path.join(cfg.testMediaDir, 'pip.mp3'), 'no-cache');
-    if (p === '/api/sources') return sendJson(res, 200, { sources: sources().map(({ id, title, kind, loop }) => ({ id, title, kind, loop })), status: publicStatus() });
+    if (p === '/api/sources') return sendJson(res, 200, { sources: sources().map(publicSource), urlInput: cfg.allowUrlInput, status: publicStatus() });
     if (p === '/api/status') return sendJson(res, 200, publicStatus());
     if (p === '/api/probe-report') return sendJson(res, 200, { report: lastProbeReport });
     if (p === '/audio.mp3') return handleAudio(req, res, url);
@@ -185,6 +198,29 @@ async function handle(req, res) {
       log(`[api] start «${src.title}» (${src.id})`);
       const snap = await streamer.start(src, { loop: typeof body.loop === 'boolean' ? body.loop : undefined });
       return sendJson(res, snap.state === 'error' ? 502 : 200, { ...snap, clients: { video: videoClients.size, audio: audioClients.size } });
+    }
+    if (p === '/api/sources/add') {
+      if (!cfg.allowUrlInput) return sendJson(res, 403, { error: 'det er ikke åpnet for å legge til adresser (sett ACCESS_TOKEN, eller ALLOW_URL_INPUT=true)' });
+      const now = Date.now();
+      while (addTimes.length && now - addTimes[0] > 60000) addTimes.shift();
+      if (addTimes.length >= 30) return sendJson(res, 429, { error: 'for mange forsøk – vent et minutt' });
+      addTimes.push(now);
+      try {
+        const src = await addUserSource(cfg.dataDir, { url: body.url, title: body.title, live: body.live === true });
+        log(`[kilder] lagt til «${src.title}» (${src.id}, ${src.host})`);
+        return sendJson(res, 201, { source: publicSource(src) });
+      } catch (e) {
+        log(`[kilder] avviste adresse: ${e.message}`);
+        return sendJson(res, e.code ? 500 : 400, { error: e.code ? 'kan ikke lagre listen på serveren (' + e.code + ')' : e.message });
+      }
+    }
+    if (p === '/api/sources/remove') {
+      const src = sources().find((x) => x.id === body.id);
+      if (!src || !src.removable) return sendJson(res, 404, { error: 'ukjent kilde, eller kilden kan ikke fjernes herfra' });
+      if (streamer.source && streamer.source.id === src.id) await streamer.stop('kilden ble fjernet');
+      removeUserSource(cfg.dataDir, src.id);
+      log(`[kilder] fjernet «${src.title}» (${src.id})`);
+      return sendJson(res, 200, { ok: true });
     }
     if (p === '/api/stop') {
       log('[api] stopp');
@@ -369,12 +405,16 @@ process.on('exit', () => streamer.killNow()); // siste sikring: ingen foreldrel�
 process.on('uncaughtException', (e) => { log(`[server] uventet feil: ${e.stack || e}`); streamer.killNow(); process.exit(1); });
 process.on('unhandledRejection', (e) => { log(`[server] uhåndtert avvisning: ${(e && e.stack) || e}`); });
 
-server.listen(cfg.port, () => {
+// URL-vakten startes før serveren tar imot trafikk. Uten den kan ingen http/https-kilde spilles (feiler lukket).
+createEgressProxy({ log }).then((egress) => {
+  cfg.egress = egress; cfg.egressProxyUrl = egress.url;
+  log(`[urlvakt] utgående proxy for ffmpeg lytter på ${egress.url}`);
+}, (e) => log(`[urlvakt] kunne ikke starte: ${e.message} – nettkilder er sperret`)).then(() => server.listen(cfg.port, () => {
   log(`[server] lytter på :${cfg.port} | video ${cfg.videoWidth}px ${cfg.videoFps} fps ${cfg.videoBitrate} | lyd ${cfg.audioBitrate / 1000}k | ` +
-    `tilgangskode ${tokenHash ? 'PÅ' : 'AV'} | media ${cfg.mediaDir}`);
+    `tilgangskode ${tokenHash ? 'PÅ' : 'AV'} | legge til adresser ${cfg.allowUrlInput ? 'PÅ' : 'AV'} | media ${cfg.mediaDir}`);
   if (cfg.generateTestMedia) {
     testmedia.generate(cfg.testMediaDir, log, cfg.debugTestMedia)
       .then(() => { testMediaState = 'klar'; })
       .catch((e) => { testMediaState = 'feilet'; log(`[testmedia] kunne ikke lage testfiler: ${e.message}`); });
   }
-});
+}));
