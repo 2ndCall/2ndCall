@@ -428,3 +428,126 @@ Hvem får legge til adresser (egen kontroll med ulike innstillinger):
   eget nett.
 
 ### Faktisk – ORACLE: ikke kjørt
+
+---
+
+## Steg 5 – Sluttprøve og leveransekontroll
+
+### Kommandoer
+
+```bash
+docker compose up -d --build --remove-orphans
+IGNORE_TLS=1 node tests/steg5-stabilitet.js https://localhost 60 40
+#   60 = sekunder minnemåling på spillersiden (etter 12 s oppstart)   40 = sekunder synkmåling på /probe
+```
+
+Testen gjør tre ting: (a) leser containerstatus, (b) spiller synk-klippet på **spillersiden** i ekte Chromium og
+måler minne hvert 5. sekund på serveren (Node), i ffmpeg, i hele containeren (cgroup) og i nettleseren (JS-heap
+etter tvungen opprydding, WASM-minne, køer), og (c) måler faktisk forsinkelse og lyd/bilde-synk på `/probe`.
+
+### Forventet
+
+Containeren «healthy» uten omstarter. Ingen vekst i minne. Samme ffmpeg-prosess hele veien, 24 bilder/s, ingen
+brudd. Målt lyd/bilde-avvik innenfor ±20 ms uten at det hoper seg opp.
+
+### Faktisk – BYGG (endelig kode, Chromium 159)
+
+**(a) Containerstatus**
+
+```text
+tesla-stream-stream-1   Up (healthy)   tesla-stream:local
+tesla-stream-caddy-1    Up             caddy:2-alpine
+  [OK]   ingen omstarter, ikke drept for minnebruk – RestartCount=0, OOMKilled=false
+  [OK]   kjører som vanlig bruker, skrivebeskyttet, uten ekstra rettigheter – bruker 10001:10001, read_only=true, cap_drop=ALL, minnegrense 768 MiB
+docker stats under avspilling: CPU 10.42%  minne 56.75MiB / 768MiB
+```
+
+**(b) 60 s stabil strøm og minne** (MiB; én rad hvert 5. sekund, her hver tredje)
+
+```text
+    tid   server-RSS  heap  ffmpeg-RSS  container  (anonymt)  nettleser-heap  WASM   kø-kB  bilder/s  bitrate  lyd/bilde  bilde-fors.
+     0 s     61.4    6.4       70.6       55.6       45.1           2.3   16.0    56.9     24.0     1596     0.1 ms     381 ms
+    15 s     61.9    6.3       71.0       56.7       46.0           2.3   16.0    59.5     24.0     1516    -3.8 ms     385 ms
+    30 s     62.2    6.7       71.0       56.9       46.4           2.3   16.0    56.0     24.0     1569    -3.1 ms     385 ms
+    45 s     62.2    6.9       71.3       57.0       46.7           2.3   16.0    62.4     24.0     1622    -2.6 ms     383 ms
+    60 s     62.0    6.3       71.3       56.8       46.5           2.3   16.0    66.6     24.0     1590    -1.9 ms     383 ms
+
+  [OK]   server (Node) RSS – 61.6 -> 62.2 MiB (+0.52)
+  [OK]   ffmpeg RSS – 70.8 -> 71.3 MiB (+0.58)
+  [OK]   container, totalt (cgroup) – 56.1 -> 57.0 MiB (+0.90)
+  [OK]   nettleser JS-heap (etter GC) – 2.3 -> 2.3 MiB (+0.03), trend +0.05 MiB/min
+  [OK]   nettleser WASM-minne (dekoder) – 16.0 MiB hele veien
+  [OK]   videokøen i nettleseren er begrenset – 56–68 kB
+  [OK]   ffmpeg lekker ikke filbeskrivere – 7 åpne hele veien
+  [OK]   nøyaktig én ffmpeg og ingen zombie-prosesser ved hver måling
+  [OK]   samme ffmpeg-prosess hele veien (ingen krasj/omstart) – pid 110, run 1, krasj 0
+  [OK]   jevn bildefrekvens i nettleseren – min 24.0 / maks 24.0 bilder/s
+  [OK]   alle bilder serveren sendte ble dekodet – server 24.00, nettleser 24.00 bilder/s over 60 s
+  [OK]   ingen brudd i forbindelsen – gjentilkoblinger 0
+  [OK]   ingen feil i transportstrømmen – tsDesync=0
+```
+
+Den lille veksten på serveren de første 30 sekundene er oppvarming, ikke lekkasje: i en 10-minutters kjøring
+flatet den ut (Node RSS trend +0,03 MiB/min, ffmpeg +0,06, container +0,11), og det samme i en 5-minutters kjøring på
+endelig kode (Node +0,05, ffmpeg +0,05, container +0,14, nettleser +0,02 MiB/min).
+
+**(c) Målt forsinkelse og synk** (`/probe`, 40 s, hvit rute på canvas mot pip i lyden)
+
+```text
+bilde 310 ms fra server til canvas (herav 200 ms bevisst synk-forsinkelse) · lyd 415 ms (modus mse) · WS-rundetid 0.8 ms
+målt: lyd 2 ms før bildet (24 blink/pip-par, 10–90 %: -3 til -1 ms) · klientens anslag: +0 ms · differanse: -2 ms
+  [OK]   målt lyd/bilde-avvik innenfor ±20 ms – median -2.3 ms
+  [OK]   hver tredel av målingen innenfor ±20 ms – tredeler: -2.3 / -2 / -2.6 ms
+  [OK]   ingen drift: avviket hoper seg ikke opp – forskjell mellom tredelene 0.6 ms
+  [OK]   klientens eget anslag stemmer med målingen (±20 ms) – differanse -2.2 ms
+  [OK]   alle probe-tester bestått – https webgl wasm websocket audio raf stream fps latency sync
+Alle sjekker OK
+```
+
+### To funn underveis i steg 5
+
+**1. Minnelekkasje i spillersiden – rettet.** Den første 60 s-prøven besto, men en 10-minutters kontroll viste at
+nettleserens JS-heap vokste jevnt (1,9 → 3,3 MiB, ca. 0,14 MiB/min, også på spillersiden). V8s minneprofil pekte på
+lydhentingen i `stream-client.js`: hver lesing returnerte neste lesing (`return read()` inne i `then`), slik at hvert
+løfte ble hengende på det neste og kjeden vokste så lenge lyden spilte. Rettet ved å starte neste lesing uten å
+returnere løftet (`backend/public/stream-client.js`, `_startMse`). Tidspunktene for lesing og innmating er de samme;
+synk-logikken og lydklokken er ikke rørt.
+
+| | Før | Etter |
+|---|---|---|
+| JS-heap etter 150 s avspilling | +365 kB | +22 kB |
+| JS-heap over 5–7 minutter på spillersiden | 2,3 → 3,1 MiB (trend +0,12 MiB/min) | 2,3 → 2,4 MiB (trend +0,02 MiB/min) |
+| Synk etter rettelsen, standard lydmodus (30 s) | – | målt −7,3 ms, differanse mot anslag −6,7 ms |
+| Synk etter rettelsen, enkel lydmodus (30 s) | – | målt +7,8 ms, differanse mot anslag +7,8 ms |
+
+Steg 2, 3 og 4 er kjørt på nytt etter rettelsen og består.
+
+**2. Synkmålingen flytter seg i trinn på ca. 10 ms – ikke drift.** I 5 og 10 minutters målinger lå det målte avviket i
+to nivåer, ca. −2 ms og ca. +8 ms, og hoppet mellom dem (tredeler i 10-minutterskjøringen: −2,6 / +7,5 / −5,7 ms).
+Rådata per blink viser at bildesiden står stille (bildets tidsstempel og klientens per-bilde-anslag er uendret), mens
+pipet på hoppet kommer 10 ms senere enn sekundtakten og lydposisjonen ved pipet flytter seg 11 ms. Det tilsvarer én
+lydbuffer (nettleseren oppgir 10 ms), og ligger etter `audio.currentTime` i lydkjeden – mest sannsynlig i koblingen
+mellom lydelementet og lydgrafen som målingen bruker. Spilleren kan verken se eller styre dette. Avviket vokser ikke
+over tid, og begge nivåer er godt innenfor ±20 ms.
+
+Mitt første driftkrav i testen («under 10 ms forskjell mellom tredelene») feilet i 10-minutterskjøringen av denne
+grunn. Kravet er endret til: hver tredel innenfor ±20 ms, og forskjellen mellom tredelene mindre enn én lydbuffer
+pluss en halv skjermoppdatering (18,3 ms, beregnet fra verdiene nettleseren selv oppgir).
+
+### Kjente begrensninger
+
+- **DRM støttes ikke.** Netflix, Disney+, Viaplay o.l. kan ikke spilles, og det finnes ingen kode for å omgå DRM.
+- **Ikke rullet ut på Oracle-serveren.** Alt over er målt i byggemiljøet (x86, programvare-WebGL, ingen lydenhet).
+- **Ikke prøvd i Tesla-nettleseren.** FPS, forsinkelse og synk i bilen må leses av på `/probe` der.
+- **ARM-bygg er ikke kjørt.** Base-imagene finnes for ARM64, men imaget er bare bygget på x86.
+- **Lyd ut av høyttaler og bilde ut på skjerm kan ikke måles fra nettsiden.** Målingen dekker frem til lydgrafen og canvas.
+- **Synk-presisjon:** bildet kan bare byttes ved en skjermoppdatering (± 8 ms ved 60 Hz), og lyden går ut i hele buffere.
+- **Forsinkelse:** ca. 0,3 s for bilde og 0,4 s for lyd i standard lydmodus. Enkel lydmodus (reserve) gir ca. 4 s.
+- **Én strøm om gangen.** Alle tilkoblede ser samme kilde. Ingen spoling eller pause, bare start og stopp.
+- **Åpne kilder på det virkelige internett er ikke prøvd** (byggemiljøet har ikke fri nettilgang); testen bruker et eget testnett.
+- **rtsp/rtmp går ikke gjennom URL-vakten** og kan bare legges inn av administrator i `sources.json`.
+- **MPEG-1 er en gammel kodek:** 1500 kbit/s ved 960 px bredde gir synlige blokker i raske scener. Juster i `.env`.
+- **Docker-imaget er stort** (ca. 930 MB) fordi ffmpeg hentes fra Ubuntu.
+- **Lengste stabilitetsprøve er 10 minutter.** Flere timers avspilling er ikke prøvd.
+
+### Faktisk – ORACLE: ikke kjørt

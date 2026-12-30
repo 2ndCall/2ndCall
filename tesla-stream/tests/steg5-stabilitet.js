@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 'use strict';
-// Steg 5: sluttprøve. Spiller synk-klippet i ekte Chromium og måler i minst 60 sekunder:
-//   (a) containerstatus   (b) stabil strøm og minnebruk (server, ffmpeg, container, nettleser)
-//   (c) faktisk målt forsinkelse og lyd/bilde-synk (hvit rute på canvas mot pip i lyden)
-// Bruk:  IGNORE_TLS=1 node tests/steg5-stabilitet.js [https://localhost] [sekunder=60]
+// Steg 5: sluttprøve i ekte Chromium.
+//   (a) containerstatus
+//   (b) stabil strøm og minnebruk i minst 60 s på SPILLERSIDEN (server, ffmpeg, container, nettleser)
+//   (c) faktisk målt forsinkelse og lyd/bilde-synk på /probe (hvit rute på canvas mot pip i lyden)
+// Bruk:  IGNORE_TLS=1 node tests/steg5-stabilitet.js [https://localhost] [sekunder=60] [synk-sekunder=40]
 // Miljø: API=http://127.0.0.1:8080 (direkte til backend for /health)  CONTAINER=tesla-stream-stream-1
 const fs = require('fs');
 const path = require('path');
@@ -12,6 +13,7 @@ const { chromium } = require('playwright');
 
 const BASE = (process.argv[2] || process.env.BASE || 'https://localhost').replace(/\/$/, '');
 const SECONDS = Math.max(60, Number(process.argv[3] || 60));
+const SYNC_SECONDS = Math.max(30, Math.min(600, Number(process.argv[4] || 40)));
 const API = (process.env.API || 'http://127.0.0.1:8080').replace(/\/$/, '');
 const CONTAINER = process.env.CONTAINER || 'tesla-stream-stream-1';
 const WARMUP_S = 12;           // oppstart (buffere fylles, synk faller til ro) holdes utenfor minnevurderingen
@@ -34,8 +36,9 @@ function containerMemory(ffmpegPid) {
     else cat /sys/fs/cgroup/memory/memory.usage_in_bytes; awk '$1=="rss"{print $2}' /sys/fs/cgroup/memory/memory.stat; fi
     awk '/VmRSS/{print $2}' /proc/${ffmpegPid}/status 2>/dev/null || echo 0
     ls /proc/${ffmpegPid}/fd 2>/dev/null | wc -l
-    for d in /proc/[0-9]*; do [ -r $d/stat ] && echo x; done | wc -l`).split('\n').map(Number);
-  return { cgroupMiB: out[0] / MiB, anonMiB: out[1] / MiB, ffmpegRssMiB: out[2] / 1024, ffmpegFds: out[3], processes: out[4] };
+    for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = ffmpeg ] && echo x; done | wc -l
+    for d in /proc/[0-9]*; do [ "$(cut -d' ' -f3 $d/stat 2>/dev/null)" = Z ] && echo x; done | wc -l`).split('\n').map(Number);
+  return { cgroupMiB: out[0] / MiB, anonMiB: out[1] / MiB, ffmpegRssMiB: out[2] / 1024, ffmpegFds: out[3], ffmpegCount: out[4], zombies: out[5] };
 }
 
 /** Lineær trend (minste kvadrater) i enheter per minutt. */
@@ -72,10 +75,9 @@ const f1 = (v) => (v === null || v === undefined || Number.isNaN(v) ? '–' : v.
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
   const cdp = await context.newCDPSession(page);
   await cdp.send('Performance.enable');
-  const total = WARMUP_S + SECONDS + 3;
-  const token = TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '';
-  console.log(`Chromium ${browser.version()} · ${BASE}/probe?auto=1&sek=${total}`);
-  await page.goto(`${BASE}/probe?auto=1&sek=${total}${token}`);
+  console.log(`Chromium ${browser.version()} · spillersiden ${BASE}/ · kilde test-synk`);
+  await page.goto(`${BASE}/${TOKEN ? '?token=' + encodeURIComponent(TOKEN) : ''}`);
+  await page.click('#sources button.src[data-id="test-synk"]');
   await page.waitForFunction(() => window.__player && window.__player.metrics && window.__player.metrics.state === 'playing' && window.__player.metrics.fpsDecode > 20, null, { timeout: 40000 });
   const run0 = (await health()).stream.run;
   await sleep(WARMUP_S * 1000);
@@ -92,7 +94,7 @@ const f1 = (v) => (v === null || v === undefined || Number.isNaN(v) ? '–' : v.
     const c = await page.evaluate(() => { const p = window.__player; const m = p.metrics; const w = p.jsmpeg && p.jsmpeg.wasmModule;
       return { fps: m.fpsDecode, kbps: m.kbps, av: m.avOffsetMs, lat: m.videoLatencyMs, audioLat: m.audioLatencyMs, delay: m.videoDelayMs, queued: p.source ? p.source.queuedBytes : 0, state: m.state, audio: m.audioState,
         wasm: w && w.memory ? w.memory.buffer.byteLength : 0, reconnects: m.totals.reconnects, runs: m.totals.runs, frames: m.totals.frames, mseBuf: p.audio.buffered.length ? p.audio.buffered.end(p.audio.buffered.length - 1) - p.audio.buffered.start(0) : 0 }; });
-    const row = { t, rss: h.memory.rssMB, heap: h.memory.heapUsedMB, ext: h.memory.externalMB, ff: mem.ffmpegRssMiB, cg: mem.cgroupMiB, anon: mem.anonMiB, fds: mem.ffmpegFds, procs: mem.processes,
+    const row = { t, rss: h.memory.rssMB, heap: h.memory.heapUsedMB, ext: h.memory.externalMB, ff: mem.ffmpegRssMiB, cg: mem.cgroupMiB, anon: mem.anonMiB, fds: mem.ffmpegFds, ffCount: mem.ffmpegCount, zombies: mem.zombies,
       ...c, js: pm.JSHeapUsedSize / MiB, nodes: pm.Nodes, wasm: c.wasm / MiB, queuedKB: c.queued / 1024, pid: h.ffmpeg.pid, run: h.stream.run, crashed: h.ffmpeg.crashed, vFrames: h.stats.videoFrames, tsDesync: h.stats.tsDesync, clients: h.clients };
     rows.push(row);
     console.log(`  ${String(Math.round(t)).padStart(4)} s  ${f1(row.rss).padStart(7)}  ${f1(row.heap).padStart(5)}  ${f1(row.ff).padStart(9)}  ${f1(row.cg).padStart(9)}  ${f1(row.anon).padStart(9)}  ${f1(row.js).padStart(12)}  ${f1(row.wasm).padStart(5)}  ${f1(row.queuedKB).padStart(6)}  ${f1(row.fps).padStart(7)}  ${String(Math.round(row.kbps)).padStart(7)}  ${(f1(row.av) + ' ms').padStart(9)}  ${(Math.round(row.lat) + ' ms').padStart(9)}`);
@@ -104,18 +106,18 @@ const f1 = (v) => (v === null || v === undefined || Number.isNaN(v) ? '–' : v.
   const third = Math.max(2, Math.floor(rows.length / 3));
   const trend = (key) => { const a = rows.map((r) => r[key]); return { first: mean(a.slice(0, third)), last: mean(a.slice(-third)), min: Math.min(...a), max: Math.max(...a), slope: slopePerMin(rows.map((r) => ({ t: r.t, v: r[key] }))) }; };
   const report = (label, key, limitMiB) => { const x = trend(key); const growth = x.last - x.first;
-    check(`${label}: ingen vekst`, growth < limitMiB, `snitt første tredel ${f1(x.first)} -> siste tredel ${f1(x.last)} MiB (${growth >= 0 ? '+' : ''}${growth.toFixed(2)}), min ${f1(x.min)} / maks ${f1(x.max)}, trend ${x.slope >= 0 ? '+' : ''}${x.slope.toFixed(2)} MiB/min, grense +${limitMiB}`); return x; };
+    check(`${label}: ingen vekst`, growth < limitMiB, `snitt første tredel ${f1(x.first)} -> siste tredel ${f1(x.last)} MiB (${growth >= 0 ? '+' : ''}${growth.toFixed(2)}), min ${f1(x.min)} / maks ${f1(x.max)}, trend ${x.slope >= 0 ? '+' : ''}${x.slope.toFixed(2)} MiB/min, grense +${+limitMiB.toFixed(2)}`); return x; };
 
   console.log(`\n  Minne (${rows.length} målinger over ${Math.round(dur)} s). Vekst = snitt siste tredel minus snitt første tredel.`);
   const tr = { rss: report('server (Node) RSS', 'rss', 4), heap: report('server (Node) JS-heap', 'heap', 2), ff: report('ffmpeg RSS', 'ff', 3), anon: report('container, prosessminne', 'anon', 6), cg: report('container, totalt (cgroup)', 'cg', 8),
-    js: report('nettleser JS-heap (etter GC)', 'js', 3), wasm: report('nettleser WASM-minne (dekoder)', 'wasm', 0.01) };
+    js: report('nettleser JS-heap (etter GC)', 'js', Math.max(0.25, 0.05 * dur / 60)), wasm: report('nettleser WASM-minne (dekoder)', 'wasm', 0.01) };
   const q = trend('queuedKB');
   check('videokøen i nettleseren er begrenset', q.max < 1024, `min ${f1(q.min)} / maks ${f1(q.max)} kB (inneholder den bevisste synk-forsinkelsen)`);
   const mb = trend('mseBuf');
   check('lydbufferet i nettleseren er begrenset', mb.max < 33, `holder ${f1(mb.min)}–${f1(mb.max)} s lyd (spilleren beholder 10–30 s og fjerner resten; 30 s MP3 = ca. 240 kB)`);
   check('DOM vokser ikke', rows[rows.length - 1].nodes - rows[0].nodes < 50, `${rows[0].nodes} -> ${rows[rows.length - 1].nodes} noder`);
   check('ffmpeg lekker ikke filbeskrivere', new Set(rows.map((r) => r.fds)).size === 1, `${rows[0].fds} åpne hele veien`);
-  check('antall prosesser i containeren er konstant', new Set(rows.map((r) => r.procs)).size <= 2, [...new Set(rows.map((r) => r.procs))].join('/'));
+  check('nøyaktig én ffmpeg og ingen zombie-prosesser ved hver måling', rows.every((r) => r.ffCount === 1 && r.zombies === 0), `ffmpeg: ${[...new Set(rows.map((r) => r.ffCount))].join('/')}, zombier: ${[...new Set(rows.map((r) => r.zombies))].join('/')}`);
 
   console.log('\n  Strøm');
   const fpsAll = rows.map((r) => r.fps);
@@ -127,22 +129,34 @@ const f1 = (v) => (v === null || v === undefined || Number.isNaN(v) ? '–' : v.
   check('ingen brudd i forbindelsen', rows.every((r) => r.reconnects === 0 && r.state === 'playing' && r.audio === 'spiller'), `gjentilkoblinger ${rows[rows.length - 1].reconnects}, lyd «${rows[rows.length - 1].audio}»`);
   check('ingen feil i transportstrømmen', rows[rows.length - 1].tsDesync === 0, `tsDesync=${rows[rows.length - 1].tsDesync}`);
 
-  console.log('\n── (c) Målt forsinkelse og synk ──');
-  await page.waitForFunction(() => window.__probe && window.__probe.finished, null, { timeout: 60000 });
+  const playerErrors = errors.length;
+  await page.screenshot({ path: path.join(OUT, 'steg5-spiller.png') });
+
+  console.log(`\n── (c) Målt forsinkelse og synk: /probe i ${SYNC_SECONDS} s ──`);
+  await page.goto(`${BASE}/probe?auto=1&debug=1&sek=${SYNC_SECONDS}${TOKEN ? '&token=' + encodeURIComponent(TOKEN) : ''}`);
+  await page.waitForFunction(() => window.__probe && window.__probe.finished, null, { timeout: (SYNC_SECONDS + 90) * 1000 });
   const probe = await page.evaluate(() => window.__probe);
   const s = probe.tests.sync || {}; const lat = probe.tests.latency || {};
   console.log('   ' + (lat.detail || 'ingen forsinkelsesmåling'));
   console.log('   ' + (s.detail || 'ingen synkmåling'));
   const thirds = (s.thirds || []).map((t) => t.measuredMs);
   check('målt lyd/bilde-avvik innenfor ±20 ms', typeof s.measuredAudioMinusVideoMs === 'number' && Math.abs(s.measuredAudioMinusVideoMs) < 20, `median ${s.measuredAudioMinusVideoMs} ms over ${s.pairs} blink/pip-par (positivt = lyd etter bilde)`);
-  check('ingen drift i synken', thirds.length === 3 && Math.max(...thirds) - Math.min(...thirds) < 10, `tredeler: ${thirds.join(' / ')} ms`);
+  check('hver tredel av målingen innenfor ±20 ms', thirds.length === 3 && thirds.every((v) => Math.abs(v) < 20), `tredeler: ${thirds.join(' / ')} ms`);
+  // Drift = avvik som hoper seg opp. To ting kan flytte en enkeltmåling uten at noe driver: bildet kan bare byttes ved en
+  // skjermoppdatering (± en halv oppdatering), og lyden går ut i hele lydbuffere (nettleseren oppgir størrelsen som baseLatency).
+  // Målt i 5 og 10 minutter: avviket hopper ca. én lydbuffer (10 ms) frem og tilbake, men vokser ikke. Grensen er summen av de to.
+  const raw = s.raw || {}; const rows2 = raw.rows || [];
+  const band = ((raw.audioContext && raw.audioContext.baseLatencyMs) || 10) + (raw.rafIntervalMs || 16.7) / 2;
+  const spread = thirds.length ? Math.max(...thirds) - Math.min(...thirds) : NaN;
+  const slips = rows2.filter((r, i) => i > 0 && Math.abs((r.beepT - rows2[i - 1].beepT) - (r.flashT - rows2[i - 1].flashT)) > 6).length;
+  check('ingen drift: avviket hoper seg ikke opp', spread < band, `forskjell mellom tredelene ${spread.toFixed(1)} ms, grense ${band.toFixed(1)} ms (én lydbuffer + en halv skjermoppdatering); ${slips} lydbuffer-hopp blant ${rows2.length} målinger`);
   check('klientens eget anslag stemmer med målingen (±20 ms)', Math.abs(s.measuredMinusEstimatedMs) < 20, `anslag ${s.estimatedAudioMinusVideoMs} ms, differanse ${s.measuredMinusEstimatedMs} ms`);
   const av = rows.map((r) => r.av);
   check('klientens anslag stabilt gjennom hele målingen', Math.max(...av) - Math.min(...av) < 15, `min ${f1(Math.min(...av))} / maks ${f1(Math.max(...av))} ms`);
   const lats = rows.map((r) => r.lat); const alats = rows.map((r) => r.audioLat);
   check('forsinkelsen er stabil (ingen opphopning)', Math.max(...lats) - Math.min(...lats) < 80, `bilde server->canvas ${Math.round(Math.min(...lats))}–${Math.round(Math.max(...lats))} ms, lyd ${Math.round(Math.min(...alats))}–${Math.round(Math.max(...alats))} ms`);
   check('alle probe-tester bestått', Object.values(probe.tests).every((t) => t.result === 'ok'), Object.entries(probe.tests).map(([k, t]) => `${k}:${t.result}`).join(' '));
-  check('ingen JavaScript-feil', errors.length === 0, errors.slice(0, 3).join(' | '));
+  check('ingen JavaScript-feil (spillerside og probe)', errors.length === 0, errors.length ? `${playerErrors} på spillersiden: ` + errors.slice(0, 3).join(' | ') : '');
   await page.screenshot({ path: path.join(OUT, 'steg5-probe.png'), fullPage: true });
   await browser.close();
 

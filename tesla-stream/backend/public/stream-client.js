@@ -487,19 +487,22 @@
         st.sb.addEventListener('error', function () { fallback('SourceBuffer-feil'); });
       } catch (e) { return fallback(e && e.name || e); }
       if (global.AbortController) st.abort = new AbortController();
+      var failed = function () { if (!st.dead && self.audioAid === aid) self._audioFailed(); };
       fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: st.abort ? st.abort.signal : undefined }).then(function (r) {
         if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
         st.reader = r.body.getReader();
         var read = function () {
-          return st.reader.read().then(function (res) {
+          // Neste lesing startes UTEN å returnere løftet. Med «return read()» her ble hvert løfte hengende på det
+          // neste, og kjeden vokste så lenge lyden spilte (målt: ca. 0,8 kB/s i nettleserens minne).
+          st.reader.read().then(function (res) {
             if (st.dead) return;
             if (res.done) { if (self.audioAid === aid) self._audioFailed(); return; }
             st.queue.push(res.value); pumpAppend();
-            return read();
-          });
+            read();
+          }).catch(failed);
         };
-        return read();
-      }).catch(function () { if (!st.dead && self.audioAid === aid) self._audioFailed(); });
+        read();
+      }).catch(failed);
     });
     st.objectUrl = URL.createObjectURL(st.ms);
     a.src = st.objectUrl;
