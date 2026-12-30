@@ -40,13 +40,43 @@ else
 fi
 
 echo "== 3. Porter 80/443 på verten =="
+# Lytter noe på porten? Bruker ss når det finnes, ellers Dockers egen oversikt over publiserte porter.
+listening() {
+  if command -v ss >/dev/null; then
+    $SUDO ss -ltnpH "sport = :$1" 2>/dev/null | awk '{print $NF}' | head -1 | grep . \
+      || ss -ltnH "sport = :$1" 2>/dev/null | awk '{print "ukjent prosess (kjør med sudo for navn)"}' | head -1 | grep .
+  else
+    docker ps --filter "publish=$1" --format 'containeren {{.Names}}' 2>/dev/null | head -1 | grep .
+  fi
+}
+command -v ss >/dev/null || warn "ss (iproute2) mangler – ser bare porter som Docker har publisert"
 for P in 80 443; do
-  L="$($SUDO ss -ltnpH "sport = :$P" 2>/dev/null || ss -ltnH "sport = :$P" 2>/dev/null)"
+  L="$(listening "$P")"
   if [ -z "$L" ]; then ok "Port $P er ledig"
-  else warn "Port $P er allerede i bruk: $(echo "$L" | awk '{print $NF}' | head -1)"; USED=1; fi
+  else warn "Port $P er allerede i bruk: $L"; USED=1; fi
 done
-[ "${USED:-0}" = 1 ] && echo "          -> Serveren har alt en webserver/proxy. Sett COMPOSE_PROFILES= (tom) i .env og bruk" \
-                      && echo "             proxy/nginx-site.conf.example (eller tilsvarende) mot 127.0.0.1:8080."
+APP_PORT="$(grep -E '^APP_PORT=' "$(dirname "$0")/../.env" 2>/dev/null | tail -1 | cut -d= -f2-)"; APP_PORT="${APP_PORT:-8080}"
+if [ -z "$(listening "$APP_PORT")" ]; then ok "Port $APP_PORT (kun 127.0.0.1, for /health) er ledig"
+else PS="$(docker ps --filter "publish=$APP_PORT" --format '{{.Names}}' 2>/dev/null | head -1)"
+  if [ "${PS#tesla-stream}" != "$PS" ]; then ok "Port $APP_PORT brukes av tesla-stream selv ($PS)"
+  else warn "Port $APP_PORT er opptatt${PS:+ av containeren $PS} – sett en annen APP_PORT i .env"; fi
+fi
+if [ "${USED:-0}" = 1 ]; then
+  PROXY="$(docker ps --filter publish=443 --format '{{.Names}}' 2>/dev/null | head -1)"
+  if [ -n "$PROXY" ] && [ "${PROXY#tesla-stream}" != "$PROXY" ]; then
+    echo "          -> Det er tesla-streams egen Caddy-container ($PROXY). Ingen konflikt."
+  elif [ -n "$PROXY" ]; then
+    NETS="$(docker inspect "$PROXY" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null)"
+    echo "          -> Port 80/443 eies av Docker-containeren «$PROXY» ($(docker inspect "$PROXY" --format '{{.Config.Image}}' 2>/dev/null)), nett: ${NETS:-ukjent}"
+    echo "             IKKE start den medfølgende Caddy-containeren. Bruk den eksisterende proxyen:"
+    echo "               .env:  COMPOSE_PROFILES=    COMPOSE_FILE=docker-compose.yml:proxy/compose.eksisterende-proxy.yml"
+    echo "                      PROXY_NETWORK=<ett av nettene over>"
+    echo "               og legg blokken fra proxy/Caddyfile.blokk.example inn i proxyens konfigurasjon."
+  else
+    echo "          -> Serveren har alt en webserver/proxy direkte på verten. Sett COMPOSE_PROFILES= (tom) i .env"
+    echo "             og bruk proxy/nginx-site.conf.example (eller tilsvarende) mot 127.0.0.1:$APP_PORT."
+  fi
+fi
 
 echo "== 4. Vertsbrannmur (iptables / ufw) =="
 if command -v iptables >/dev/null; then

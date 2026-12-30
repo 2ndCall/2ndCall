@@ -41,7 +41,29 @@ Tre lag må slippe inn tcp/80 og tcp/443:
    ```
 3. **DNS:** domenet må peke (A-record) til serverens offentlige IP før Caddy kan hente sertifikat.
 
-Har serveren allerede Nginx/Caddy på 80/443: sett `COMPOSE_PROFILES=` i `.env` og bruk
+### Serveren har allerede en reverse proxy på 80/443
+
+Start da **ikke** den medfølgende Caddy-containeren. `scripts/01-preflight.sh` forteller hvilken variant du har.
+
+**Proxyen kjører i Docker (f.eks. en felles Caddy-container):** koble `stream` på proxyens Docker-nett.
+
+```bash
+# .env
+COMPOSE_PROFILES=
+COMPOSE_FILE=docker-compose.yml:proxy/compose.eksisterende-proxy.yml
+PROXY_NETWORK=web          # proxyens nett, se: docker network ls
+```
+
+```bash
+docker compose up -d --build                       # starter bare «stream»; proxyen når den som tesla-stream:8080
+# Legg blokken fra proxy/Caddyfile.blokk.example (med riktig domene) inn i proxyens Caddyfile. Ta kopi først.
+docker exec <proxy> caddy validate --config /etc/caddy/Caddyfile
+docker exec <proxy> caddy reload   --config /etc/caddy/Caddyfile      # reload, ikke restart: andre nettsteder berøres ikke
+```
+
+Port 8080 er fortsatt bare åpen på `127.0.0.1` på verten (for `/health`), aldri mot internett.
+
+**Proxyen kjører direkte på verten (Nginx):** sett `COMPOSE_PROFILES=` i `.env` og bruk
 `proxy/nginx-site.conf.example` mot `127.0.0.1:8080`.
 
 ### Verifisering på serveren

@@ -1,0 +1,15 @@
+# Legges til i en EKSISTERENDE Caddyfile (bytt domenet). Krever at stream-containeren står på
+# samme Docker-nett som Caddy, se proxy/compose.eksisterende-proxy.yml.
+# Etterpå:  caddy validate --config /etc/caddy/Caddyfile   og deretter   caddy reload (ikke restart).
+stream.example.com {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	# flush_interval -1: video (WebSocket) og lyd (MP3) sendes videre straks, uten bufring i proxyen.
+	reverse_proxy tesla-stream:8080 {
+		flush_interval -1
+	}
+}

@@ -1,0 +1,21 @@
+# Brukes når serveren ALLEREDE har en reverse proxy i Docker (f.eks. Caddy) på port 80/443.
+# Da startes ikke den medfølgende Caddy-containeren. I stedet kobles «stream» på proxyens
+# Docker-nett, slik at proxyen når den på navnet «tesla-stream», port 8080.
+#
+# I .env:
+#   COMPOSE_PROFILES=
+#   COMPOSE_FILE=docker-compose.yml:proxy/compose.eksisterende-proxy.yml
+#   PROXY_NETWORK=web            # navnet på proxyens Docker-nett (docker network ls)
+# Deretter som vanlig:  docker compose up -d --build
+# Proxy-blokken som skal inn i den eksisterende Caddyfile står i proxy/Caddyfile.blokk.example
+services:
+  stream:
+    networks:
+      default: {}
+      proxy:
+        aliases: [tesla-stream]
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-web}
