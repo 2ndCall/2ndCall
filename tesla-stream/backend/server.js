@@ -63,7 +63,10 @@ const audioClients = new Set();   // {res, cid, run, startFrame, bytes}
 const testDefs = testmedia.definitions(cfg.testMediaDir, cfg.debugTestMedia);
 let testMediaState = cfg.generateTestMedia ? 'lager' : 'av';
 let lastClientAt = Date.now();
+// Siste rapport fra /probe lagres på datavolumet, slik at den overlever omstart av containeren.
+const PROBE_REPORT_FILE = path.join(cfg.dataDir, 'probe-rapport.json');
 let lastProbeReport = null;
+try { lastProbeReport = JSON.parse(fs.readFileSync(PROBE_REPORT_FILE, 'utf8')); } catch { /* ingen rapport lagret ennå */ }
 let shuttingDown = false;
 
 function sources() {
@@ -134,7 +137,7 @@ function readJsonBody(req, limit = 64 * 1024) {
 }
 const LOGIN_PAGE = `<!doctype html><html lang="nb"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>tesla-stream – tilgangskode</title><body style="font:18px system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0">
-<form method="get" action="/" style="display:grid;gap:12px;width:min(90vw,360px)"><label for="t">Tilgangskode</label>
+<form method="get" style="display:grid;gap:12px;width:min(90vw,360px)"><label for="t">Tilgangskode</label>
 <input id="t" name="token" type="password" autocomplete="current-password" required style="font:inherit;padding:12px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:inherit">
 <button style="font:inherit;padding:12px;border-radius:8px;border:0;background:#2f81f7;color:#fff">Logg inn</button></form></body></html>`;
 
@@ -229,6 +232,11 @@ async function handle(req, res) {
     if (p === '/api/probe-report') {
       lastProbeReport = { receivedAt: new Date().toISOString(), userAgent: String(req.headers['user-agent'] || '').slice(0, 300), report: body };
       log(`[probe] rapport mottatt: ${JSON.stringify(body).slice(0, 1500)}`);
+      try {
+        fs.mkdirSync(cfg.dataDir, { recursive: true });
+        fs.writeFileSync(PROBE_REPORT_FILE + '.tmp', JSON.stringify(lastProbeReport));
+        fs.renameSync(PROBE_REPORT_FILE + '.tmp', PROBE_REPORT_FILE);
+      } catch (e) { log(`[probe] kunne ikke lagre rapporten: ${e.message}`); }
       return sendJson(res, 200, { ok: true });
     }
   }

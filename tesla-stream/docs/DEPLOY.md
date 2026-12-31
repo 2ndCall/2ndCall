@@ -126,5 +126,14 @@ Tjenesten starter selv etter omstart av serveren (`restart: unless-stopped`), s�
 | Siden laster ikke | `docker compose ps`, deretter brannmurlagene over. `docker compose logs caddy` viser sertifikatfeil |
 | Bilde, men ingen lyd | Trykk «Lyd på» (nettlesere krever et trykk). `/probe` viser om lydavspilling virker |
 | Hakkete bilde | `/probe` → «fps». Senk `VIDEO_WIDTH` til 640 og `VIDEO_BITRATE` til 1000k |
-| Lyd og bilde i utakt | `/probe` → «sync». Legg ved `curl -s localhost:8080/api/probe-report` ved feilmelding |
+| Lyd og bilde i utakt | `/probe` → «sync». Legg ved probe-rapporten (se under) ved feilmelding |
 | «Kunne ikke spille kilden» | Feilteksten vises i siden. Detaljer: `docker compose logs stream \| grep -E "ffmpeg\|urlvakt"` |
+
+### Lese ut probe-rapporten
+
+Siste rapport fra `/probe` lagres på serveren (også gjennom omstart). Med tilgangskode satt må den sendes med:
+
+```bash
+cd /opt/tesla-stream
+curl -s -H "Authorization: Bearer $(grep '^ACCESS_TOKEN=' .env | cut -d= -f2-)" http://localhost:8080/api/probe-report
+```
