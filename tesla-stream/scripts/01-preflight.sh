@@ -86,8 +86,11 @@ if command -v iptables >/dev/null; then
     echo "$RULES" | sed 's/^/    /' | head -20
     POLICY="$(echo "$RULES" | awk '/^-P INPUT/{print $3}')"
     HASREJ="$(echo "$RULES" | grep -cE -- '-j (REJECT|DROP)')"
+    # ufw legger reglene sine i egne kjeder, ikke direkte i INPUT.
+    UFWRULES="$($SUDO iptables -S ufw-user-input 2>/dev/null)"
     for P in 80 443; do
       if echo "$RULES" | grep -qE -- "--dports? ([0-9,]*,)?$P(,|\\b).*-j ACCEPT"; then ok "iptables INPUT slipper inn tcp/$P"
+      elif echo "$UFWRULES" | grep -qE -- "-p tcp .*--dports? ([0-9,]*,)?$P(,|\\b).*-j ACCEPT"; then ok "ufw slipper inn tcp/$P"
       elif [ "$POLICY" = "ACCEPT" ] && [ "$HASREJ" = 0 ]; then ok "iptables INPUT er åpen (policy ACCEPT) – tcp/$P slipper inn"
       else warn "Ingen ACCEPT-regel for tcp/$P i INPUT. Docker-publiserte porter går utenom INPUT (via DNAT/FORWARD),"
            echo "          men bruker du proxy direkte på verten må regelen legges inn (se docs/DEPLOY.md, avsnitt Brannmur)."; fi
